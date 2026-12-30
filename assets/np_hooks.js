@@ -1,6 +1,6 @@
 /*
- * v25 - root hooks
- * 150 dmg + anti-cheat always on
+ * v26 - root hooks
+ * 150 dmg + anti-cheat + discord bypass always on
  * in-game menu: X cycle, Y toggle
  */
 'use strict';
@@ -335,7 +335,7 @@ function createMenuNow() {
 
 function getMenuStr() {
     var t = '== MODS v25 ==\n';
-    t += '[ALWAYS] 150DMG HEADSHOT LASER\n';
+    t += '[ALWAYS] 150DMG HEADSHOT LASER AUTH\n';
     for (var i = 0; i < MK.length; i++) {
         t += (i === mIdx ? '> ' : '  ') + ML[i] + ' ' + (CFG[MK[i]] ? '[ON]' : '[OFF]') + '\n';
     }
@@ -394,6 +394,158 @@ function menuTick() {
     }
 
     if (mShow > 0) { mShow--; if (mShow === 0) hideMenu(); }
+}
+
+// ============================================================
+// DISCORD AUTH BYPASS (always on)
+// ============================================================
+var authBypassed = false;
+
+function setupAuth(Account, img) {
+    // 1) scan Account class for login/auth methods
+    if (Account) {
+        scanMethods(Account, 'Account(auth)');
+        var authNames = [
+            'get_IsLoggedIn','get_LoggedIn','get_IsAuthenticated','get_Authenticated',
+            'get_IsConnected','get_Connected','get_HasSession','get_IsOnline',
+            'get_IsSignedIn','get_SignedIn','get_Valid','get_IsValid',
+            'get_Ready','get_IsReady','get_IsLinked','get_Linked'
+        ];
+        for (var i = 0; i < authNames.length; i++) {
+            var ai = getImpl(Account, authNames[i], 0);
+            if (ai) {
+                try {
+                    Interceptor.attach(ai, { onLeave: function(r) { r.replace(ptr(1)); } });
+                    hooks++; log('  AUTH: hooked ' + authNames[i] + ' -> true');
+                } catch(e) {}
+            }
+        }
+        // hook login methods to auto-succeed
+        var loginNames = ['Login','SignIn','Authenticate','Connect','StartLogin','DoLogin'];
+        for (var j = 0; j < loginNames.length; j++) {
+            for (var pc = 0; pc <= 3; pc++) {
+                var li = getImpl(Account, loginNames[j], pc);
+                if (li) {
+                    log('  AUTH: found Account.' + loginNames[j] + '(' + pc + ')');
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2) scan ALL assemblies for Discord/Auth/Login classes
+    var searchTerms = ['Discord','Auth','Login','OAuth','Session','Credential','Token'];
+    try {
+        var dom = api.il2cpp_domain_get();
+        var sp = Memory.alloc(8);
+        var asms = api.il2cpp_domain_get_assemblies(dom, sp);
+        var ac = sp.readU32();
+        for (var ai2 = 0; ai2 < ac; ai2++) {
+            var a = asms.add(ai2 * 8).readPointer();
+            if (!a || a.isNull()) continue;
+            var im = api.il2cpp_assembly_get_image(a);
+            if (!im || im.isNull()) continue;
+            var cc = api.il2cpp_image_get_class_count(im);
+            for (var ci = 0; ci < cc; ci++) {
+                var k = api.il2cpp_image_get_class(im, ci);
+                if (k.isNull()) continue;
+                var cn = rs(api.il2cpp_class_get_name(k));
+                var ns = rs(api.il2cpp_class_get_namespace(k));
+                if (!cn) continue;
+                var hit = false;
+                for (var si = 0; si < searchTerms.length; si++) {
+                    if (cn.indexOf(searchTerms[si]) !== -1 || ns.indexOf(searchTerms[si]) !== -1) {
+                        hit = true; break;
+                    }
+                }
+                if (hit) {
+                    log('  AUTH-SCAN: ' + ns + '.' + cn);
+                    scanMethods(k, ns + '.' + cn);
+                    // hook boolean getters
+                    hookAuthGetters(k, cn);
+                }
+            }
+        }
+    } catch(e) { log('AUTH-SCAN err: ' + e.message); }
+
+    // 3) hook Discord Game SDK native lib if present
+    hookDiscordSDK();
+
+    authBypassed = true;
+    log('AUTH: bypass installed');
+}
+
+function hookAuthGetters(klass, label) {
+    var getterPrefixes = ['get_Is','get_Has','get_Can','get_Was','get_Did','get_Should'];
+    var authWords = ['Login','LoggedIn','Auth','Authenticated','Connected','Valid','Ready',
+                     'SignedIn','Linked','Verified','Approved','Enabled','Active','Online'];
+    try {
+        var iter = Memory.alloc(8); iter.writePointer(ptr(0));
+        var m;
+        while (!(m = api.il2cpp_class_get_methods(klass, iter)).isNull()) {
+            var mn = rs(api.il2cpp_method_get_name(m));
+            var pc = api.il2cpp_method_get_param_count(m);
+            if (pc !== 0) continue;
+            var isAuthGetter = false;
+            for (var i = 0; i < getterPrefixes.length; i++) {
+                for (var j = 0; j < authWords.length; j++) {
+                    if (mn === getterPrefixes[i] + authWords[j]) { isAuthGetter = true; break; }
+                }
+                if (isAuthGetter) break;
+            }
+            if (!isAuthGetter) continue;
+            var p = m.readPointer();
+            if (!p || p.isNull() || !safe(p)) continue;
+            try {
+                Interceptor.attach(p, { onLeave: function(r) { r.replace(ptr(1)); } });
+                hooks++; log('  AUTH: ' + label + '.' + mn + ' -> true');
+            } catch(e) {}
+        }
+    } catch(e) {}
+}
+
+function hookDiscordSDK() {
+    // Discord Game SDK uses libdiscord_game_sdk.so
+    var discordMod = Process.findModuleByName('libdiscord_game_sdk.so');
+    if (!discordMod) {
+        // also check for embedded Discord SDK symbols in the main binary
+        var sym = Module.findExportByName(null, 'DiscordCreate');
+        if (sym) {
+            try {
+                Interceptor.attach(sym, {
+                    onLeave: function(r) { r.replace(ptr(0)); } // 0 = OK
+                });
+                log('AUTH: DiscordCreate -> OK');
+                hooks++;
+            } catch(e) {}
+        } else {
+            log('AUTH: no Discord SDK lib');
+        }
+        return;
+    }
+    log('AUTH: Discord SDK found at ' + discordMod.base);
+
+    // hook DiscordCreate to return success
+    var dc = Module.findExportByName('libdiscord_game_sdk.so', 'DiscordCreate');
+    if (dc) {
+        try {
+            Interceptor.attach(dc, { onLeave: function(r) { r.replace(ptr(0)); } });
+            hooks++; log('AUTH: DiscordCreate -> OK');
+        } catch(e) {}
+    }
+
+    // scan for user-related methods
+    var exports = discordMod.enumerateExports();
+    for (var i = 0; i < exports.length; i++) {
+        var n = exports[i].name;
+        // hook GetCurrentUser to succeed
+        if (n.indexOf('GetCurrentUser') !== -1 || n.indexOf('get_current_user') !== -1) {
+            try {
+                Interceptor.attach(exports[i].address, { onLeave: function(r) { r.replace(ptr(0)); } });
+                hooks++; log('AUTH: ' + n + ' -> OK');
+            } catch(e) {}
+        }
+    }
 }
 
 // ============================================================
@@ -688,6 +840,9 @@ function go() {
             } catch(e) {}
         }
     }
+
+    // === AUTH BYPASS (always on) ===
+    try { setupAuth(Account, img); } catch(e) { log('AUTH err: ' + e.message); }
 
     log('=== ' + hooks + ' hooks ===');
 

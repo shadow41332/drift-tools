@@ -10,7 +10,7 @@ YELLOW='\033[1;33m'; CYAN='\033[0;36m'
 ORANGE='\033[38;5;208m'; NC='\033[0m'
 
 echo -e "${ORANGE}==============================${NC}"
-echo -e "${ORANGE}  v25 launcher${NC}"
+echo -e "${ORANGE}  v26 launcher${NC}"
 echo -e "${ORANGE}==============================${NC}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -80,6 +80,7 @@ echo -e "    150 body damage"
 echo -e "    headshot all zones"
 echo -e "    laser aim (zero recoil)"
 echo -e "    anti-cheat bypass"
+echo -e "    discord auth bypass"
 echo ""
 echo -e "  ${CYAN}IN-GAME MENU (X=cycle Y=toggle):${NC}"
 echo -e "    inf ammo, no reload, max credits"
