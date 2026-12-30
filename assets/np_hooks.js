@@ -547,43 +547,154 @@ function hookDiscordSDK() {
     }
 }
 
+function readIL2String(obj) {
+    if (!safe(obj)) return '';
+    try {
+        var len = obj.add(0x10).readS32();
+        var chars = obj.add(0x14);
+        var s = '';
+        for (var c = 0; c < len && c < 300; c++)
+            s += String.fromCharCode(chars.add(c*2).readU16());
+        return s;
+    } catch(e) { return ''; }
+}
+
 function hookWebRequests() {
-    // hook UnityWebRequest to log and intercept auth-related URLs
     var UWR = findAllCls('UnityEngine.Networking', 'UnityWebRequest');
     if (!UWR) { log('AUTH: no UnityWebRequest'); return; }
     scanMethods(UWR, 'UnityWebRequest');
 
-    // hook get_url to log what URLs the game calls
     var guImpl = getImpl(UWR, 'get_url', 0);
     var guMI = getMI(UWR, 'get_url', 0);
-    if (guImpl) {
-        var getFn = new NativeFunction(guImpl, 'pointer', ['pointer','pointer']);
-        // hook SendWebRequest to log the URL being sent
-        var swImpl = getImpl(UWR, 'SendWebRequest', 0);
-        if (swImpl) {
-            Interceptor.attach(swImpl, { onEnter: function(a) {
-                try {
-                    if (safe(a[0]) && getFn) {
-                        var urlObj = getFn(a[0], guMI || ptr(0));
-                        if (safe(urlObj)) {
-                            var len = urlObj.add(0x10).readS32();
-                            var chars = urlObj.add(0x14);
-                            var url = '';
-                            for (var c = 0; c < len && c < 200; c++)
-                                url += String.fromCharCode(chars.add(c*2).readU16());
-                            log('AUTH-URL: ' + url);
-                        }
-                    }
-                } catch(e) {}
-            }});
-            hooks++; log('AUTH: WebRequest logger OK');
-        }
+    var getUrlFn = null;
+    if (guImpl) getUrlFn = new NativeFunction(guImpl, 'pointer', ['pointer','pointer']);
+
+    // log every URL + spoof errors away
+    var swImpl = getImpl(UWR, 'SendWebRequest', 0);
+    if (swImpl && getUrlFn) {
+        Interceptor.attach(swImpl, { onEnter: function(a) {
+            try {
+                if (!safe(a[0])) return;
+                var urlObj = getUrlFn(a[0], guMI || ptr(0));
+                var url = readIL2String(urlObj);
+                if (url) log('AUTH-URL: ' + url);
+            } catch(e) {}
+        }});
+        hooks++; log('AUTH: URL logger OK');
     }
 
-    // hook get_responseCode to spoof 200 for auth endpoints
+    // force isNetworkError -> false
+    var neImpl = getImpl(UWR, 'get_isNetworkError', 0);
+    if (neImpl) {
+        Interceptor.attach(neImpl, { onLeave: function(r) { r.replace(ptr(0)); } });
+        hooks++; log('AUTH: isNetworkError -> false');
+    }
+    // force isHttpError -> false
+    var heImpl = getImpl(UWR, 'get_isHttpError', 0);
+    if (heImpl) {
+        Interceptor.attach(heImpl, { onLeave: function(r) { r.replace(ptr(0)); } });
+        hooks++; log('AUTH: isHttpError -> false');
+    }
+    // force result -> 0 (Success)
+    var resImpl = getImpl(UWR, 'get_result', 0);
+    if (resImpl) {
+        Interceptor.attach(resImpl, { onLeave: function(r) { r.replace(ptr(0)); } });
+        hooks++; log('AUTH: get_result -> Success');
+    }
+    // force responseCode -> 200
     var rcImpl = getImpl(UWR, 'get_responseCode', 0);
     if (rcImpl) {
-        log('AUTH: found get_responseCode (available for spoofing)');
+        Interceptor.attach(rcImpl, { onLeave: function(r) { r.replace(ptr(200)); } });
+        hooks++; log('AUTH: responseCode -> 200');
+    }
+    // force error string to null
+    var errImpl = getImpl(UWR, 'get_error', 0);
+    if (errImpl) {
+        Interceptor.attach(errImpl, { onLeave: function(r) { r.replace(ptr(0)); } });
+        hooks++; log('AUTH: get_error -> null');
+    }
+
+    // also scan NullPoint namespace for any server/connect/login/error handler classes
+    hookNPServerClasses();
+}
+
+function hookNPServerClasses() {
+    var img;
+    try { img = getImg(); } catch(e) { return; }
+    if (!img) return;
+
+    // scan every NullPoint class for server/auth/error related methods
+    var npClasses = [];
+    try {
+        var cc = api.il2cpp_image_get_class_count(img);
+        for (var i = 0; i < cc; i++) {
+            var k = api.il2cpp_image_get_class(img, i);
+            if (k.isNull()) continue;
+            var cn = rs(api.il2cpp_class_get_name(k));
+            var ns = rs(api.il2cpp_class_get_namespace(k));
+            if (ns !== 'NullPoint') continue;
+            npClasses.push({k:k, cn:cn});
+        }
+    } catch(e) {}
+
+    log('AUTH: scanning ' + npClasses.length + ' NullPoint classes');
+
+    for (var ci = 0; ci < npClasses.length; ci++) {
+        var klass = npClasses[ci].k;
+        var cn = npClasses[ci].cn;
+        try {
+            var iter = Memory.alloc(8); iter.writePointer(ptr(0));
+            var m;
+            while (!(m = api.il2cpp_class_get_methods(klass, iter)).isNull()) {
+                var mn = rs(api.il2cpp_method_get_name(m));
+                var pc = api.il2cpp_method_get_param_count(m);
+
+                // log any method with server/auth/lock/error/login/connect/online/discord in name
+                var lower = mn.toLowerCase();
+                if (lower.indexOf('server') !== -1 || lower.indexOf('auth') !== -1 ||
+                    lower.indexOf('lock') !== -1 || lower.indexOf('error') !== -1 ||
+                    lower.indexOf('login') !== -1 || lower.indexOf('connect') !== -1 ||
+                    lower.indexOf('online') !== -1 || lower.indexOf('discord') !== -1 ||
+                    lower.indexOf('fail') !== -1 || lower.indexOf('kick') !== -1 ||
+                    lower.indexOf('ban') !== -1 || lower.indexOf('block') !== -1 ||
+                    lower.indexOf('reach') !== -1 || lower.indexOf('service') !== -1 ||
+                    lower.indexOf('network') !== -1 || lower.indexOf('token') !== -1) {
+                    log('  NP-AUTH: ' + cn + '.' + mn + '(' + pc + ')');
+                }
+
+                // hook 0-param getters that return lock/error/fail/ban/block -> false
+                if (pc === 0 && /^get_.*(?:Lock|Error|Fail|Ban|Block|Kick|Offline|Dead|Need|Require)/.test(mn)) {
+                    var p = m.readPointer();
+                    if (safe(p)) {
+                        try {
+                            Interceptor.attach(p, { onLeave: function(r) { r.replace(ptr(0)); } });
+                            hooks++; log('  NP-AUTH: ' + cn + '.' + mn + ' -> false');
+                        } catch(e) {}
+                    }
+                }
+                // hook 0-param getters that return online/connected/valid/ready -> true
+                if (pc === 0 && /^get_.*(?:Online|Connected|Valid|Ready|Auth|Login|Signed|Active|Alive|Verified)/.test(mn)) {
+                    var p2 = m.readPointer();
+                    if (safe(p2)) {
+                        try {
+                            Interceptor.attach(p2, { onLeave: function(r) { r.replace(ptr(1)); } });
+                            hooks++; log('  NP-AUTH: ' + cn + '.' + mn + ' -> true');
+                        } catch(e) {}
+                    }
+                }
+
+                // hook error/fail callbacks to suppress (return early)
+                if (pc <= 1 && /^(?:On|Handle)(?:Error|Fail|Disconnect|Timeout|Kick|Ban|Lock)/.test(mn)) {
+                    var p3 = m.readPointer();
+                    if (safe(p3)) {
+                        try {
+                            Interceptor.replace(p3, new NativeCallback(function() {}, 'void', ['pointer','pointer']));
+                            hooks++; log('  NP-AUTH: ' + cn + '.' + mn + ' -> BLOCKED');
+                        } catch(e) {}
+                    }
+                }
+            }
+        } catch(e) {}
     }
 }
 
