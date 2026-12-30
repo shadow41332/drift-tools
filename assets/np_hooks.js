@@ -1,6 +1,6 @@
 /*
- * v26 - root hooks
- * 150 dmg + anti-cheat + discord bypass always on
+ * v27 - root hooks
+ * 150 dmg + head5x + rapid3x + anti-cheat + discord bypass always on
  * in-game menu: X cycle, Y toggle
  */
 'use strict';
@@ -334,12 +334,12 @@ function createMenuNow() {
 }
 
 function getMenuStr() {
-    var t = '== MODS v25 ==\n';
-    t += '[ALWAYS] 150DMG HEADSHOT LASER AUTH\n';
+    var t = '== MODS v27 ==\n';
+    t += '[ALWAYS] 150DMG HEAD5x RAPID3x LASER AUTH\n';
     for (var i = 0; i < MK.length; i++) {
         t += (i === mIdx ? '> ' : '  ') + ML[i] + ' ' + (CFG[MK[i]] ? '[ON]' : '[OFF]') + '\n';
     }
-    t += 'X=next Y=toggle';
+    t += 'A/X=next B/Y=toggle';
     return t;
 }
 
@@ -362,17 +362,19 @@ function menuTick() {
     var xDown = false, yDown = false;
     try {
         if (ovrGDMI) {
-            // detect param count from function length
-            xDown = ovrGetDown.length === 3
-                ? ovrGetDown(0x100, -1, ovrGDMI)   // X btn, all controllers
-                : ovrGetDown(0x100, ovrGDMI);
+            // A(0x1) or X(0x100) = cycle, B(0x2) or Y(0x200) = toggle
+            var is2p = ovrGetDown.length === 3;
+            xDown = is2p
+                ? (ovrGetDown(0x1, -1, ovrGDMI) || ovrGetDown(0x100, -1, ovrGDMI))
+                : (ovrGetDown(0x1, ovrGDMI) || ovrGetDown(0x100, ovrGDMI));
         }
     } catch(e) {}
     try {
         if (ovrGDMI) {
-            yDown = ovrGetDown.length === 3
-                ? ovrGetDown(0x200, -1, ovrGDMI)   // Y btn
-                : ovrGetDown(0x200, ovrGDMI);
+            var is2p2 = ovrGetDown.length === 3;
+            yDown = is2p2
+                ? (ovrGetDown(0x2, -1, ovrGDMI) || ovrGetDown(0x200, -1, ovrGDMI))
+                : (ovrGetDown(0x2, ovrGDMI) || ovrGetDown(0x200, ovrGDMI));
         }
     } catch(e) {}
 
@@ -397,44 +399,56 @@ function menuTick() {
 }
 
 // ============================================================
-// DISCORD AUTH BYPASS (always on)
+// DISCORD AUTH BYPASS (always on) - v2 deep scan
 // ============================================================
 var authBypassed = false;
 
 function setupAuth(Account, img) {
-    // 1) scan Account class for login/auth methods
+    // 1) FULL Account dump - log every method so we can see what exists
     if (Account) {
-        scanMethods(Account, 'Account(auth)');
-        var authNames = [
+        log('AUTH: === FULL ACCOUNT DUMP ===');
+        scanMethods(Account, 'Account');
+
+        // hook all boolean-looking getters to true
+        var trueNames = [
             'get_IsLoggedIn','get_LoggedIn','get_IsAuthenticated','get_Authenticated',
             'get_IsConnected','get_Connected','get_HasSession','get_IsOnline',
             'get_IsSignedIn','get_SignedIn','get_Valid','get_IsValid',
-            'get_Ready','get_IsReady','get_IsLinked','get_Linked'
+            'get_Ready','get_IsReady','get_IsLinked','get_Linked',
+            'get_Alive','get_IsAlive','get_Active','get_IsActive'
         ];
-        for (var i = 0; i < authNames.length; i++) {
-            var ai = getImpl(Account, authNames[i], 0);
+        // hook all lock/error getters to false
+        var falseNames = [
+            'get_IsLocked','get_Locked','get_IsBanned','get_Banned',
+            'get_IsBlocked','get_Blocked','get_IsSuspended','get_Suspended',
+            'get_IsOffline','get_Offline','get_IsDead','get_Dead',
+            'get_NeedsLogin','get_NeedsAuth','get_RequiresLogin'
+        ];
+        for (var i = 0; i < trueNames.length; i++) {
+            var ai = getImpl(Account, trueNames[i], 0);
             if (ai) {
                 try {
                     Interceptor.attach(ai, { onLeave: function(r) { r.replace(ptr(1)); } });
-                    hooks++; log('  AUTH: hooked ' + authNames[i] + ' -> true');
+                    hooks++; log('  AUTH: ' + trueNames[i] + ' -> true');
                 } catch(e) {}
             }
         }
-        // hook login methods to auto-succeed
-        var loginNames = ['Login','SignIn','Authenticate','Connect','StartLogin','DoLogin'];
-        for (var j = 0; j < loginNames.length; j++) {
-            for (var pc = 0; pc <= 3; pc++) {
-                var li = getImpl(Account, loginNames[j], pc);
-                if (li) {
-                    log('  AUTH: found Account.' + loginNames[j] + '(' + pc + ')');
-                    break;
-                }
+        for (var i2 = 0; i2 < falseNames.length; i2++) {
+            var fi = getImpl(Account, falseNames[i2], 0);
+            if (fi) {
+                try {
+                    Interceptor.attach(fi, { onLeave: function(r) { r.replace(ptr(0)); } });
+                    hooks++; log('  AUTH: ' + falseNames[i2] + ' -> false');
+                } catch(e) {}
             }
         }
     }
 
-    // 2) scan ALL assemblies for Discord/Auth/Login classes
-    var searchTerms = ['Discord','Auth','Login','OAuth','Session','Credential','Token'];
+    // 2) broad class scan: Discord, Auth, Login, Lock, Server, Connect, Net, Scene, UI, Lobby
+    var searchTerms = ['Discord','Auth','Login','OAuth','Token','Credential',
+                       'Lock','Server','Connect','Lobby','Scene','Menu',
+                       'Network','Net','Session','Social','Platform','Web'];
+    var foundClasses = [];
     try {
         var dom = api.il2cpp_domain_get();
         var sp = Memory.alloc(8);
@@ -454,31 +468,34 @@ function setupAuth(Account, img) {
                 if (!cn) continue;
                 var hit = false;
                 for (var si = 0; si < searchTerms.length; si++) {
-                    if (cn.indexOf(searchTerms[si]) !== -1 || ns.indexOf(searchTerms[si]) !== -1) {
-                        hit = true; break;
-                    }
+                    if (cn.indexOf(searchTerms[si]) !== -1) { hit = true; break; }
                 }
                 if (hit) {
                     log('  AUTH-SCAN: ' + ns + '.' + cn);
                     scanMethods(k, ns + '.' + cn);
-                    // hook boolean getters
-                    hookAuthGetters(k, cn);
+                    foundClasses.push({k:k, cn:cn, ns:ns});
                 }
             }
         }
     } catch(e) { log('AUTH-SCAN err: ' + e.message); }
 
-    // 3) hook Discord Game SDK native lib if present
+    // 3) hook auth/lock getters on ALL found classes
+    for (var fc = 0; fc < foundClasses.length; fc++) {
+        hookAuthGetters(foundClasses[fc].k, foundClasses[fc].cn);
+    }
+
+    // 4) hook Discord Game SDK native lib if present
     hookDiscordSDK();
 
+    // 5) hook UnityWebRequest to intercept/log auth calls
+    hookWebRequests();
+
     authBypassed = true;
-    log('AUTH: bypass installed');
+    log('AUTH: bypass v2 installed (found ' + foundClasses.length + ' classes)');
 }
 
 function hookAuthGetters(klass, label) {
-    var getterPrefixes = ['get_Is','get_Has','get_Can','get_Was','get_Did','get_Should'];
-    var authWords = ['Login','LoggedIn','Auth','Authenticated','Connected','Valid','Ready',
-                     'SignedIn','Linked','Verified','Approved','Enabled','Active','Online'];
+    // force auth-looking getters true, lock-looking getters false
     try {
         var iter = Memory.alloc(8); iter.writePointer(ptr(0));
         var m;
@@ -486,65 +503,87 @@ function hookAuthGetters(klass, label) {
             var mn = rs(api.il2cpp_method_get_name(m));
             var pc = api.il2cpp_method_get_param_count(m);
             if (pc !== 0) continue;
-            var isAuthGetter = false;
-            for (var i = 0; i < getterPrefixes.length; i++) {
-                for (var j = 0; j < authWords.length; j++) {
-                    if (mn === getterPrefixes[i] + authWords[j]) { isAuthGetter = true; break; }
-                }
-                if (isAuthGetter) break;
-            }
-            if (!isAuthGetter) continue;
+            var forceTrue = false, forceFalse = false;
+            // true: anything with Login/Auth/Connect/Valid/Ready/Online/Active/Alive/Signed
+            if (/^get_.*(?:Login|Auth|Connect|Valid|Ready|Online|Active|Alive|Signed|Link|Verified)/.test(mn)) forceTrue = true;
+            // false: anything with Lock/Ban/Block/Suspend/Offline/Error/Fail/Dead/Need
+            if (/^get_.*(?:Lock|Ban|Block|Suspend|Offline|Error|Fail|Dead|Need|Require|Kick)/.test(mn)) forceFalse = true;
+            if (!forceTrue && !forceFalse) continue;
             var p = m.readPointer();
             if (!p || p.isNull() || !safe(p)) continue;
+            var val = forceTrue ? 1 : 0;
             try {
-                Interceptor.attach(p, { onLeave: function(r) { r.replace(ptr(1)); } });
-                hooks++; log('  AUTH: ' + label + '.' + mn + ' -> true');
+                Interceptor.attach(p, { onLeave: (function(v) { return function(r) { r.replace(ptr(v)); }; })(val) });
+                hooks++; log('  AUTH: ' + label + '.' + mn + ' -> ' + val);
             } catch(e) {}
         }
     } catch(e) {}
 }
 
 function hookDiscordSDK() {
-    // Discord Game SDK uses libdiscord_game_sdk.so
     var discordMod = Process.findModuleByName('libdiscord_game_sdk.so');
     if (!discordMod) {
-        // also check for embedded Discord SDK symbols in the main binary
         var sym = Module.findExportByName(null, 'DiscordCreate');
         if (sym) {
             try {
-                Interceptor.attach(sym, {
-                    onLeave: function(r) { r.replace(ptr(0)); } // 0 = OK
-                });
-                log('AUTH: DiscordCreate -> OK');
-                hooks++;
+                Interceptor.attach(sym, { onLeave: function(r) { r.replace(ptr(0)); } });
+                log('AUTH: DiscordCreate -> OK'); hooks++;
             } catch(e) {}
-        } else {
-            log('AUTH: no Discord SDK lib');
-        }
+        } else { log('AUTH: no Discord SDK lib'); }
         return;
     }
-    log('AUTH: Discord SDK found at ' + discordMod.base);
-
-    // hook DiscordCreate to return success
-    var dc = Module.findExportByName('libdiscord_game_sdk.so', 'DiscordCreate');
-    if (dc) {
-        try {
-            Interceptor.attach(dc, { onLeave: function(r) { r.replace(ptr(0)); } });
-            hooks++; log('AUTH: DiscordCreate -> OK');
-        } catch(e) {}
-    }
-
-    // scan for user-related methods
+    log('AUTH: Discord SDK at ' + discordMod.base);
     var exports = discordMod.enumerateExports();
     for (var i = 0; i < exports.length; i++) {
         var n = exports[i].name;
-        // hook GetCurrentUser to succeed
-        if (n.indexOf('GetCurrentUser') !== -1 || n.indexOf('get_current_user') !== -1) {
+        log('AUTH-SDK: ' + n);
+        if (n.indexOf('Create') !== -1 || n.indexOf('GetCurrentUser') !== -1 ||
+            n.indexOf('get_current_user') !== -1) {
             try {
                 Interceptor.attach(exports[i].address, { onLeave: function(r) { r.replace(ptr(0)); } });
-                hooks++; log('AUTH: ' + n + ' -> OK');
+                hooks++; log('AUTH: SDK ' + n + ' -> 0');
             } catch(e) {}
         }
+    }
+}
+
+function hookWebRequests() {
+    // hook UnityWebRequest to log and intercept auth-related URLs
+    var UWR = findAllCls('UnityEngine.Networking', 'UnityWebRequest');
+    if (!UWR) { log('AUTH: no UnityWebRequest'); return; }
+    scanMethods(UWR, 'UnityWebRequest');
+
+    // hook get_url to log what URLs the game calls
+    var guImpl = getImpl(UWR, 'get_url', 0);
+    var guMI = getMI(UWR, 'get_url', 0);
+    if (guImpl) {
+        var getFn = new NativeFunction(guImpl, 'pointer', ['pointer','pointer']);
+        // hook SendWebRequest to log the URL being sent
+        var swImpl = getImpl(UWR, 'SendWebRequest', 0);
+        if (swImpl) {
+            Interceptor.attach(swImpl, { onEnter: function(a) {
+                try {
+                    if (safe(a[0]) && getFn) {
+                        var urlObj = getFn(a[0], guMI || ptr(0));
+                        if (safe(urlObj)) {
+                            var len = urlObj.add(0x10).readS32();
+                            var chars = urlObj.add(0x14);
+                            var url = '';
+                            for (var c = 0; c < len && c < 200; c++)
+                                url += String.fromCharCode(chars.add(c*2).readU16());
+                            log('AUTH-URL: ' + url);
+                        }
+                    }
+                } catch(e) {}
+            }});
+            hooks++; log('AUTH: WebRequest logger OK');
+        }
+    }
+
+    // hook get_responseCode to spoof 200 for auth endpoints
+    var rcImpl = getImpl(UWR, 'get_responseCode', 0);
+    if (rcImpl) {
+        log('AUTH: found get_responseCode (available for spoofing)');
     }
 }
 
@@ -741,17 +780,16 @@ function go() {
                             this.oRng = d.add(0x38).readFloat();
                             this.oSil = d.add(0x91).readU8();
 
-                            // ALWAYS: 150 body, laser aim, headshots
+                            // ALWAYS: 150 body, laser aim, headshots x5, rapid 3x
                             d.add(0x28).writeFloat(150.0);
                             d.add(0x30).writeFloat(0.0);
-                            d.add(0x3c).writeFloat(2.0);
+                            d.add(0x3c).writeFloat(5.0);
                             d.add(0x40).writeFloat(0.0);
                             d.add(0x44).writeFloat(0.0);
+                            if (this.oRpm > 0) d.add(0x2c).writeFloat(this.oRpm * 3);
 
                             // TOGGLE: full auto
                             if (CFG.auto) d.add(0x54).writeU8(1);
-                            // TOGGLE: rapid fire (2x rpm)
-                            if (CFG.rapid && this.oRpm > 0) d.add(0x2c).writeFloat(this.oRpm * 2);
                             // TOGGLE: max range
                             if (CFG.range) d.add(0x38).writeFloat(9999.0);
                             // TOGGLE: silent
@@ -769,7 +807,6 @@ function go() {
                                 this.d.add(0x40).writeFloat(this.oKick);
                                 this.d.add(0x44).writeFloat(this.oRec);
                                 this.d.add(0x54).writeU8(this.oAuto);
-                                if (this.oRpm > 0) this.d.add(0x2c).writeFloat(this.oRpm);
                                 this.d.add(0x38).writeFloat(this.oRng);
                                 this.d.add(0x91).writeU8(this.oSil);
                             }
